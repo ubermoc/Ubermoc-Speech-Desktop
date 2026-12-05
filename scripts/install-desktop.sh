@@ -42,7 +42,12 @@ Categories=Utility;AudioVideo;
 DESK
 
 systemctl --user daemon-reload
-systemctl --user enable --now ubermoc-speech.service
+# start at login is on by default; an update keeps it off if you turned it off
+if [ "$(systemctl --user is-enabled ubermoc-speech.service 2>/dev/null)" = "disabled" ]; then
+  systemctl --user start ubermoc-speech.service
+else
+  systemctl --user enable --now ubermoc-speech.service
+fi
 
 echo
 echo "Installed to $APP and started. It will start every time you log in."

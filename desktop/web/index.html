@@ -16,12 +16,18 @@ button{cursor:pointer}button.p{background:var(--acc);border-color:var(--acc);col
 hr{border:0;border-top:1px solid var(--line);margin:12px 0}select{max-width:100%}
 .bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;width:160px}.bar i{display:block;height:100%;background:var(--acc)}
 #last{white-space:pre-wrap;min-height:1.4em}
+details.grp>summary{cursor:pointer;font-size:15px;font-weight:700;padding:2px 0}
+details.grp[open]>summary{margin-bottom:10px}
+details.app{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0;background:var(--bg)}
+details.app>summary{cursor:pointer;font-weight:600}.app label{min-width:130px;display:inline-block}
 </style></head><body><main>
 <h1>Ubermoc Speech <span class="mut" id="ver"></span></h1>
 
 <section><h2>Status</h2>
  <div class="row"><b id="phase">…</b><span class="mut" id="model"></span></div>
- <div class="mut">Last thing heard:</div><div id="last"></div><div class="mut" id="lasterr"></div>
+ <div class="row">In front: <b id="infront">…</b> dictates with <b id="usesmodel">…</b><span class="mut" id="usesnote"></span></div>
+ <div class="row"><label><input type="checkbox" id="autostart"> Start at login</label><span class="mut" id="autonote"></span></div>
+ <div class="mut">Last thing heard:</div><div id="last"></div><div class="mut" id="lastinfo"></div><div class="mut" id="lasterr"></div>
 </section>
 
 <section><h2>Activator (hold to talk)</h2>
@@ -30,10 +36,17 @@ hr{border:0;border-top:1px solid var(--line);margin:12px 0}select{max-width:100%
  <div class="mut" id="actnote">Hold the keys, mouse buttons or controller buttons you want, then let go. Reading is passive; nothing is blocked.</div>
 </section>
 
-<section><h2>Models</h2>
- <div class="row"><label for="usemodel"><b>Model in use</b></label>
+<section><details class="grp" data-g="Models"><summary>Models</summary>
+ <div class="row"><label for="usemodel"><b>Main model (Global)</b></label>
   <select id="usemodel"></select><span class="mut" id="usenote"></span></div>
- <div class="row"><label><input type="checkbox" id="vad"> Voice detector (Whisper models only)</label></div>
+ <div class="row"><label for="sec"><b>Secondary model</b></label>
+  <select id="sec"></select><span class="mut" id="secnote"></span></div>
+ <div class="row"><label><input type="checkbox" id="keep"> Keep both models loaded at the same time</label></div>
+ <div class="mut">An application can pick the secondary model (or any other downloaded one) under Applications overrides below. With this on, the main and the secondary model are both ready, so switching applications costs no wait. Uses more memory.</div>
+ <div class="row mut" id="loadednow"></div>
+ <div class="row"><label><input type="checkbox" id="vad"> Voice detector for the main model</label><span class="mut" id="vadnote"></span></div>
+ <div class="row"><label><input type="checkbox" id="vad2"> Voice detector for the secondary model</label><span class="mut" id="vad2note"></span></div>
+ <div class="mut">Whisper models only; Parakeet has none. Changing one restarts only that model.</div>
  <hr>
  <div class="row"><label for="dlmodel"><b>Download a model</b></label>
   <select id="dlmodel"></select><button class="p" id="dlgo">Download</button></div>
@@ -41,7 +54,7 @@ hr{border:0;border-top:1px solid var(--line);margin:12px 0}select{max-width:100%
  <div id="dlprog"></div>
  <hr>
  <div class="mut">Downloaded models</div><div id="installed"></div>
-</section>
+</details></section>
 
 <section><h2>Typing</h2>
  <div class="row">Speed <select id="speed"><option value="fast">Fast</option><option value="normal">Normal</option><option value="slow">Slow</option></select>
@@ -50,6 +63,14 @@ hr{border:0;border-top:1px solid var(--line);margin:12px 0}select{max-width:100%
  <div class="row"><button id="tt">Test typing (types after 5 s, click a text box first)</button><span class="mut" id="ttr"></span></div>
  <div class="mut" id="kbd"></div>
 </section>
+<section><details class="grp" data-g="Applications overrides"><summary>Applications overrides</summary>
+ <div class="mut">Give one application its own settings. Anything left on <b>Global</b> follows the options above.</div>
+ <div class="row">In front now: <b id="fnow">…</b><span class="mut" id="fnote"></span></div>
+ <div class="row"><select id="addapp"></select><button class="p" id="addgo">Add override</button></div>
+ <div class="row"><input id="addid" placeholder="or type an application id, e.g. org.kde.konsole" size="40"><button id="addid_go">Add by id</button></div>
+ <div class="mut">The list holds applications that had focus lately, then every installed application. Anything that can take focus can be added; the id is its desktop file or window class.</div>
+ <div id="apps"></div>
+</details></section>
 <div class="mut">This page only works on this computer. The service keeps running when it is closed.</div>
 </main>
 <script>
@@ -72,23 +93,25 @@ $('speed').onchange=$('symbols').onchange=save;
 $('tt').onclick=async()=>{$('ttr').textContent='typing in 5 s…';await api('type_test',5);setTimeout(typing,6500)};
 $('rec').onclick=async()=>{await api('start_capture');$('actnote').textContent='Listening for 15 s… hold your combination, then let go.'};
 $('clr').onclick=async()=>{await api('clear_activator');act()};
-$('vad').onchange=async()=>{await api('set_vad',$('vad').checked)};
+$('vad').onchange=async()=>{await api('set_model_vad',lastApps.global.model,$('vad').checked);apps(true)};
+$('vad2').onchange=async()=>{await api('set_model_vad',lastApps.global.secondary_model,$('vad2').checked);apps(true)};
 async function act(){const a=await api('get_activator');$('act').textContent=a.label||'Not set';
  if(a.warnings&&a.warnings.length)$('actnote').textContent=a.warnings.join(' ')}
-let sig={},mdl=[];
+let sig={},mdl=[],secName='';
 function setOpts(el,key,opts,val){const k=JSON.stringify(opts);if(sig[key]!==k){const keep=el.value;
   el.innerHTML=opts.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('');sig[key]=k;
   if(keep&&opts.some(o=>o[0]===keep))el.value=keep}
  if(val!==undefined&&document.activeElement!==el)el.value=val}
-async function models(){const [m,p]=await Promise.all([api('list_models'),api('get_download_progress')]);mdl=m.models;$('vad').checked=!!m.vad;
+const ML=x=>(x.recommended?'★ '+x.recommended+' · ':'')+x.name+' ('+x.size_mb+' MB)';
+async function models(){const [m,p]=await Promise.all([api('list_models'),api('get_download_progress')]);mdl=m.models;
  const inst=m.models.filter(x=>x.installed),todo=m.models.filter(x=>!x.installed&&!p[x.name]);
- setOpts($('usemodel'),'use',inst.length?inst.map(x=>[x.name,x.name+' ('+x.size_mb+' MB)']):[['','No model downloaded yet']],m.selected);
+ setOpts($('usemodel'),'use',inst.length?inst.map(x=>[x.name,ML(x)]):[['','No model downloaded yet']],m.selected);
  $('usemodel').disabled=!inst.length;$('usenote').textContent=m.selected?'':'Download one below first.';
- setOpts($('dlmodel'),'dl',todo.length?todo.map(x=>[x.name,x.name+' ('+x.size_mb+' MB)']):[['','Everything is downloaded']]);
+ setOpts($('dlmodel'),'dl',todo.length?todo.map(x=>[x.name,ML(x)]):[['','Everything is downloaded']]);
  $('dlgo').disabled=!todo.length;dlDesc();
  $('dlprog').innerHTML=Object.entries(p).map(([n,pr])=>{const pct=Math.round(100*pr.done/pr.total);
   return `<div class="row"><b>${esc(n)}</b><div class="bar"><i style="width:${pct}%"></i></div><span class="mut">${pct}%</span><button data-c="${esc(n)}">Cancel</button></div>`}).join('');
- $('installed').innerHTML=inst.length?inst.map(x=>`<div class="row"><b>${esc(x.name)}</b><span class="mut">${x.size_mb} MB${x.name===m.selected?' · <span class="ok">in use</span>':''}</span><button data-d="${esc(x.name)}">Delete</button></div>`).join(''):'<div class="mut">None</div>'}
+ $('installed').innerHTML=inst.length?inst.map(x=>`<div class="row"><b>${esc(x.name)}</b>${x.recommended?' <span class="ok">★ '+esc(x.recommended)+'</span>':''}<span class="mut">${x.size_mb} MB${x.name===m.selected?' · <span class="ok">main model</span>':''}${x.name===secName?' · <span class="ok">secondary</span>':''}</span><button data-d="${esc(x.name)}">Delete</button></div>`).join(''):'<div class="mut">None</div>'}
 function dlDesc(){const x=mdl.find(y=>y.name===$('dlmodel').value);$('dldesc').textContent=x?x.description:''}
 $('dlmodel').onchange=dlDesc;
 $('usemodel').onchange=async()=>{const r=await api('set_model',$('usemodel').value);if(!r.ok)alert(r.error);models()};
@@ -96,11 +119,83 @@ $('dlgo').onclick=()=>{const n=$('dlmodel').value;if(!n)return;api('download_mod
 $('dlprog').onclick=$('installed').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
  if(d.d){if(confirm('Delete '+d.d+'?')){const r=await api('delete_model',d.d);if(!r.ok)alert(r.error)}}
  else if(d.c)await api('cancel_download',d.c);models()};
+const groups=[...document.querySelectorAll('details.grp')];
+const savedG=localStorage.getItem('openGroup');
+groups.forEach(g=>g.open=g.dataset.g===(savedG===null?'Models':savedG));
+groups.forEach(g=>g.addEventListener('toggle',()=>{if(g.open){groups.forEach(o=>{if(o!==g)o.open=false});localStorage.setItem('openGroup',g.dataset.g)}
+ else if(!groups.some(o=>o.open))localStorage.setItem('openGroup','')}));
+let appSig='',lastApps=null,names={};
+const GL=t=>`<option value="">Global (${esc(t)})</option>`;
+function sel(id,field,opts,val,glob){return `<select data-a="${esc(id)}" data-f="${field}">${GL(glob)}${opts.map(([v,t])=>`<option value="${esc(v)}"${String(val)===String(v)?' selected':''}>${esc(t)}</option>`).join('')}</select>`}
+function actSel(id,which,a){const m=a.mode;return `<select data-a="${esc(id)}" data-k="${which}">`+
+ [['none','None'],['enter','Enter'],['custom',m==='custom'&&a.label?'Recorded: '+a.label:'Recorded key']].map(([v,t])=>`<option value="${v}"${m===v?' selected':''}>${esc(t)}</option>`).join('')+'</select>'}
+function renderApps(o,f){const g=o.global,inst=mdl.filter(x=>x.installed);
+ $('apps').innerHTML=o.overrides.length?o.overrides.map(a=>{const i=a.appid;
+  return `<details class="app" data-id="${esc(i)}"${openApps.has(i)?' open':''}><summary>${esc(a.name)}${f.current.appid===i?' <span class="ok">· in front</span>':''}</summary>
+  <div class="row"><label>Activator</label><b>${esc(a.activator_label||'Global ('+g.activator_label+')')}</b>
+   <button data-rec="${esc(i)}">Record</button><button data-clr="${esc(i)}">Use Global</button></div>
+  <div class="mut">${esc((a.activator_warnings||[]).join(' '))}</div>
+  <div class="row"><label>Model</label><select data-a="${esc(i)}" data-f="model">${GL(g.model||'none')}${g.secondary_model?`<option value="__secondary"${a.use_secondary&&!a.model?' selected':''}>Secondary model (${esc(g.secondary_model)})</option>`:''}${inst.map(x=>`<option value="${esc(x.name)}"${a.model===x.name?' selected':''}>${esc(ML(x))}</option>`).join('')}</select>
+   <span class="mut">${a.model&&!a.model_installed?'not downloaded, Global is used':''}</span></div>
+  <div class="row"><label>Typing speed</label>${sel(i,'speed',[['fast','Fast'],['normal','Normal'],['slow','Slow']],a.speed,g.speed)}</div>
+  <div class="row"><label>Spoken symbols</label>${sel(i,'symbols',[['words','Type the word'],['symbols','Type the symbol']],a.symbols,g.symbols==='symbols'?'Type the symbol':'Type the word')}</div>
+  <div class="row"><label>Voice detector</label><select data-a="${esc(i)}" data-f="vad"><option value="">Global (${g.vad?'on':'off'})</option><option value="true"${a.vad===true?' selected':''}>On</option><option value="false"${a.vad===false?' selected':''}>Off</option></select></div>
+  <div class="row"><label>Press before typing</label>${actSel(i,'before',a.before)}</div>
+  <div class="row"><label>Press after typing</label>${actSel(i,'after',a.after)}</div>
+  <div class="row"><button data-rm="${esc(i)}">Remove override</button><span class="mut"></span></div></details>`}).join(''):'<div class="mut">No application has its own settings yet.</div>'}
+const openApps=new Set();
+$('apps').addEventListener('toggle',e=>{const d=e.target.closest('details');if(!d)return;
+ if(d.open){openApps.clear();openApps.add(d.dataset.id);$('apps').querySelectorAll('details.app').forEach(o=>{if(o!==d)o.open=false})}
+ else openApps.delete(d.dataset.id)},true);
+async function apps(force){const [o,f]=await Promise.all([api('get_overrides'),api('focus_status')]);lastApps=o;
+ $('fnow').textContent=f.current.name||'unknown';
+ $('fnote').textContent=f.backend==='none'?'This desktop has no focus detector yet, so every application uses the Global options.':'';
+ const inst=mdl.filter(x=>x.installed);
+ setOpts($('sec'),'sec',[['','None']].concat(inst.map(x=>[x.name,ML(x)])),o.global.secondary_model||'');
+ const gl=o.global;secName=gl.secondary_model||'';
+ $('infront').textContent=o.running.name||'unknown application';
+ $('usesmodel').textContent=o.model||'(no model)';
+ $('usesnote').textContent=o.running.has_override?(o.model_is_global?' (its override follows the main model)':' (this application\'s override)'):' (no override: Global)';
+ $('vad').disabled=!gl.vad_supported;if(document.activeElement!==$('vad'))$('vad').checked=!!gl.vad;
+ $('vadnote').textContent=gl.model&&!gl.vad_supported?gl.model+' has no voice detector':'';
+ $('vad2').disabled=!gl.secondary_vad_supported;if(document.activeElement!==$('vad2'))$('vad2').checked=!!gl.secondary_vad;
+ $('vad2note').textContent=!gl.secondary_model?'no secondary model chosen':(!gl.secondary_vad_supported?gl.secondary_model+' has no voice detector':'');
+ if(document.activeElement!==$('keep'))$('keep').checked=!!o.keep_loaded;
+ $('loadednow').textContent=o.loaded_models&&o.loaded_models.length?'Loaded now: '+o.loaded_models.join(', '):'Loaded now: nothing yet (a model loads on first use)';
+ const have=new Set(o.overrides.map(x=>x.appid));
+ const seen=new Set(f.recent.map(r=>r.appid)),
+  fresh=f.recent.filter(r=>!have.has(r.appid)).map(r=>[r.appid,r.name+' (in use lately)'])
+   .concat(f.installed.filter(r=>!have.has(r.appid)&&!seen.has(r.appid)).map(r=>[r.appid,r.name]));
+ names=Object.fromEntries(f.installed.concat(f.recent).map(r=>[r.appid,r.name]));
+ setOpts($('addapp'),'add',fresh.length?fresh:[['','Every application already has an override']]);
+ $('addgo').disabled=!$('addapp').value;
+ const sg=JSON.stringify([o,f.current,mdl.length]);
+ if((force||sg!==appSig)&&!$('apps').contains(document.activeElement)){appSig=sg;renderApps(o,f)}}
+$('autostart').onchange=async()=>{const r=await api('set_autostart',$('autostart').checked);
+ $('autonote').textContent=r.ok?'':(r.error||'could not change it');$('autostart').checked=!!r.enabled};
+api('get_autostart').then(r=>$('autostart').checked=!!r.enabled).catch(()=>{});
+$('sec').onchange=async()=>{const r=await api('set_secondary_model',$('sec').value);if(r.ok===false)alert(r.error);apps(true)};
+$('keep').onchange=async()=>{await api('set_keep_loaded',$('keep').checked);apps(true)};
+$('addgo').onclick=async()=>{const id=$('addapp').value.trim();if(!id)return;
+ openApps.clear();openApps.add(id);await api('add_override',id,names[id]||id,'desktop');apps(true)};
+$('addid_go').onclick=async()=>{const id=$('addid').value.trim();if(!id)return;openApps.clear();openApps.add(id);
+ const r=await api('add_override',id,names[id]||id,'desktop');if(!r.overrides.some(o=>o.appid===id))alert('That is not a usable application id.');$('addid').value='';apps(true)};
+$('apps').onchange=async e=>{const t=e.target,d=t.dataset;if(d.f){let v=t.value;if(d.f==='vad')v=v===''?'':v==='true';
+  if(d.f==='model'){const sec=v==='__secondary';await api('set_override_field',d.a,'use_secondary',sec);v=sec?'':v}
+  const r=await api('set_override_field',d.a,d.f,v);if(r.ok===false)alert(r.error)}
+ else if(d.k){if(t.value==='custom'){await api('start_key_capture',d.k,d.a);$('fnote').textContent='Listening for the '+d.k+' key… hold it, then let go.';return}
+  await api('set_key_action',d.k,t.value,[],d.a)}
+ apps(true)};
+$('apps').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.rec){await api('start_key_capture','activator',d.rec);$('fnote').textContent='Listening for 15 s… hold the combination for that application, then let go.'}
+ else if(d.clr){await api('set_override_field',d.clr,'activator','');apps(true)}
+ else if(d.rm){if(confirm('Remove the override for this application?')){await api('remove_override',d.rm);apps(true)}}};
 async function tick(){try{const s=await api('get_state');$('phase').textContent=({idle:'Ready',starting:'Starting…',recording:'Listening…',transcribing:'Transcribing…',typing:'Typing…'})[s.phase]||s.phase;
   $('model').textContent=s.loaded_models&&s.loaded_models.length?'loaded: '+s.loaded_models.join(', '):'';
   const l=s.last;$('last').textContent=l&&l.text||'';$('lasterr').textContent=l&&!l.ok?(l.error||''):'';
-  const c=await api('capture_status');if(c.state==='done'&&lastCap!=='done'){$('actnote').textContent='Saved.';act();typing()}lastCap=c.state;
-  await models()}catch(e){$('phase').textContent='Service not reachable'}}
+  const ty=l&&l.typed;$('lastinfo').textContent=ty&&ty.model?'with '+ty.model+(ty.app?' in '+ty.app:' (no override: Global)'):'';
+  const c=await api('capture_status');if(c.state==='done'&&lastCap!=='done'){$('actnote').textContent='Saved.';$('fnote').textContent='';act();typing();apps(true)}lastCap=c.state;
+  await models();await apps()}catch(e){$('phase').textContent='Service not reachable'}}
 api('get_version').then(v=>$('ver').textContent='v'+v.version).catch(()=>{});
 act();typing();tick();setInterval(tick,1000);
 </script></body></html>

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,9 +20,14 @@ APP_DIR = os.path.dirname(HERE)
 os.environ.setdefault("UBERMOC_APP_DIR", APP_DIR)
 sys.path.insert(0, os.path.join(HERE, "shim"))      # `import decky` finds the stand-in
 sys.path.insert(0, APP_DIR)
+sys.path.insert(0, HERE)                            # `import focus`
 
 import decky  # noqa: E402
 import main as backend  # noqa: E402
+from focus import Focus  # noqa: E402
+import autostart  # noqa: E402
+from tray import Tray  # noqa: E402
+import traymenu  # noqa: E402
 
 HOST = "127.0.0.1"
 UI_PORT = int(os.environ.get("UBERMOC_UI_PORT", "8177"))
@@ -41,8 +47,8 @@ class Server:
     it: the Host header must be this computer's own address and POSTs need a custom header, so another
     website in the browser cannot make this computer type text (DNS rebinding / cross-site posts)."""
 
-    def __init__(self, plugin, port: int = UI_PORT):
-        self.plugin, self.port = plugin, port
+    def __init__(self, plugin, port: int = UI_PORT, focus=None):
+        self.plugin, self.port, self.focus = plugin, port, focus
 
     async def start(self):
         self.server = await asyncio.start_server(self._client, HOST, self.port)
@@ -82,6 +88,16 @@ class Server:
             if HEADER_REQUIRED not in headers:
                 return 403, {"error": "missing header"}, None
             name = path[len("/api/"):]
+            if name in ("get_autostart", "set_autostart"):      # start at login = the systemd unit's enable state
+                try:
+                    on = json.loads(body or b"{}").get("args", [None])[0]
+                except (ValueError, IndexError, AttributeError):
+                    return 400, {"error": "bad json"}, None
+                res = autostart.set_enabled(bool(on)) if name == "set_autostart" else {"ok": True, "enabled": autostart.is_enabled()}
+                return 200, {"result": res}, None
+            if name == "focus_status":      # served here: only the desktop service knows the focused window
+                return 200, {"result": self.focus.status() if self.focus else
+                             {"backend": "none", "current": {"appid": "", "name": ""}, "recent": []}}, None
             if name.startswith("_") or name in BLOCKED or not name.isidentifier():
                 return 404, {"error": "no such method"}, None
             try:
@@ -125,16 +141,29 @@ async def run():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     plugin = backend.Plugin()
     await backend.Plugin._main(plugin)
-    web = Server(plugin)
-    await web.start()
-    decky.logger.info(f"settings page: http://{HOST}:{web.port}")
-    if plugin._selected():                         # load the model now, so the first dictation is quick
-        asyncio.ensure_future(plugin.start_server())
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+    focus = Focus(lambda appid, name: loop.call_soon_threadsafe(
+        asyncio.ensure_future, plugin.set_running_app(appid, name)))
+    await asyncio.get_running_loop().run_in_executor(None, focus.start)
+    web = Server(plugin, focus=focus)
+    await web.start()
+    stop = asyncio.Event()
+
+    def open_settings():
+        subprocess.Popen(["xdg-open", f"http://{HOST}:{web.port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def menu():
+        return traymenu.build(plugin, loop, focus, backend.ubermoc_models, backend.ubermoc_typing, backend.ubermoc_apps,
+                              open_settings, lambda: loop.call_soon_threadsafe(stop.set),
+                              autostart.is_enabled, lambda on: autostart.set_enabled(on))
+    tray = Tray(menu)
+    await loop.run_in_executor(None, tray.start)
+    decky.logger.info(f"settings page: http://{HOST}:{web.port}")
+    asyncio.ensure_future(plugin.preload_models())   # load the model(s) now, so the first dictation is quick
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
     await stop.wait()
+    focus.stop()
     web.server.close()
     await backend.Plugin._unload(plugin)
 
